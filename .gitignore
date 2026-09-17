@@ -1,0 +1,22 @@
+# Dependencies
+node_modules/
+
+# ฐานข้อมูลและไฟล์ที่ระบบสร้างขึ้น
+data/
+!data/.gitkeep
+uploads/*
+!uploads/.gitkeep
+
+# ตั้งค่าเฉพาะเครื่อง
+.env
+.env.local
+
+# ไฟล์ระบบปฏิบัติการและเครื่องมือพัฒนา
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+.vscode/
+.idea/
+coverage/
+*.tmp
