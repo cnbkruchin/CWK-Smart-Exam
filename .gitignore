@@ -25,3 +25,6 @@ npm-debug.log*
 .idea/
 coverage/
 *.tmp
+
+# ค่าโครงการ Firebase เฉพาะเครื่อง (สร้างโดย deploy-firebase.sh)
+.firebaserc

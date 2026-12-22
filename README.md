@@ -107,6 +107,10 @@ docker compose up -d --build
 
 # Google Cloud Run — สร้างทุกอย่างให้อัตโนมัติ พร้อม HTTPS และ Firestore
 ./deploy/deploy-gcp.sh --project=my-school-project --school="โรงเรียนของเรา"
+
+# Firebase Hosting (ไม่บังคับ) — เพิ่ม CDN และโดเมนของโรงเรียน
+# ต้องติดตั้งเซิร์ฟเวอร์ขึ้น Cloud Run ก่อน เพราะ Firebase Hosting รันเซิร์ฟเวอร์ไม่ได้
+./deploy/deploy-firebase.sh --project=my-school-project
 ```
 
 ### คำสั่งที่ใช้บ่อย

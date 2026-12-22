@@ -406,7 +406,13 @@ export async function loadSession() {
 
 function connectSocket() {
   if (state.socket?.connected || typeof io === 'undefined') return;
-  state.socket = io({ auth: { token: getToken() }, transports: ['websocket', 'polling'] });
+  // เริ่มด้วย polling แล้วให้ Socket.IO ยกระดับเป็น WebSocket เองเมื่อทำได้
+  // จำเป็นเมื่อให้บริการผ่าน Firebase Hosting ซึ่งไม่รองรับ WebSocket
+  state.socket = io({
+    auth: { token: getToken() },
+    transports: ['polling', 'websocket'],
+    upgrade: true,
+  });
 
   state.socket.on('notification:new', (payload) => {
     state.unread++;
