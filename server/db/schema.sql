@@ -458,3 +458,41 @@ CREATE TABLE IF NOT EXISTS active_sessions (
   revoked    INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON active_sessions(user_id);
+
+-- ---------------------------------------------------------------------------
+-- ทะเบียนไฟล์ที่เก็บไว้ (รองรับทั้งในเครื่อง Google Cloud Storage และ Google Drive)
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS storage_objects (
+  key          TEXT PRIMARY KEY,          -- เส้นทางเชิงตรรกะ เช่น snapshots/5/attempt-12.jpg
+  driver       TEXT NOT NULL,             -- local | gcs | drive
+  remote_id    TEXT,                      -- รหัสไฟล์ฝั่งผู้ให้บริการ (Drive ต้องใช้)
+  content_type TEXT,
+  size         INTEGER,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_storage_driver ON storage_objects(driver);
+
+-- ---------------------------------------------------------------------------
+-- คิวสำรองข้อมูลขึ้นคลาวด์ (Firestore) — บันทึกทุกการเปลี่ยนแปลงเพื่อส่งขึ้นภายหลัง
+-- ทำให้ระบบทำงานต่อได้แม้อินเทอร์เน็ตขัดข้อง แล้วค่อยส่งเมื่อกลับมาออนไลน์
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cloud_outbox (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  collection  TEXT NOT NULL,              -- ชื่อตารางต้นทาง
+  doc_id      TEXT NOT NULL,              -- รหัสเอกสาร
+  operation   TEXT NOT NULL DEFAULT 'upsert' CHECK (operation IN ('upsert','delete')),
+  payload     TEXT,                       -- JSON ของข้อมูล (ว่างได้กรณีลบ)
+  attempts    INTEGER NOT NULL DEFAULT 0,
+  last_error  TEXT,
+  queued_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  -- แก้ไขเอกสารเดิมซ้ำหลายครั้งจะรวมเป็นรายการเดียว ส่งขึ้นคลาวด์ครั้งเดียวพอ
+  UNIQUE (collection, doc_id)
+);
+CREATE INDEX IF NOT EXISTS idx_outbox_queue ON cloud_outbox(id);
+
+-- สถานะการเชื่อมต่อคลาวด์ (ใช้แสดงสถานะออนไลน์/ออฟไลน์)
+CREATE TABLE IF NOT EXISTS cloud_status (
+  key         TEXT PRIMARY KEY,
+  value       TEXT,
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);

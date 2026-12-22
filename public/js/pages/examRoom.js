@@ -5,17 +5,47 @@ import { api, deviceId } from '../api.js';
 import {
   el, mount, loading, toast, modal, confirmDialog, formatDuration, num, alertBox, badge,
 } from '../ui.js';
-import { state, navigate, socket } from '../app.js';
+import { state, navigate, socket, connectionBadge } from '../app.js';
+import * as offline from '../offline.js';
 import { AntiCheat, createWatermark } from '../antiCheat.js';
 
 export async function render(root, { examId }) {
   document.title = 'กำลังเข้าสอบ — CWK Smart Exam';
   mount(root, loading('กำลังเตรียมข้อสอบ...'));
 
+  // กำลังสอบค้างอยู่และอุปกรณ์ออฟไลน์ — กลับเข้าทำต่อจากชุดข้อสอบที่เก็บไว้ในเครื่อง
+  const cachedAttemptId = Number(localStorage.getItem(`cwk_attempt_${examId}`)) || null;
+  if (!offline.isOnline() && cachedAttemptId) {
+    const paper = await offline.loadPaper(cachedAttemptId).catch(() => null);
+    if (paper) {
+      toast('ทำข้อสอบต่อแบบออฟไลน์ คำตอบจะถูกส่งเมื่อกลับมาเชื่อมต่อได้', 'warning', '📡 โหมดออฟไลน์');
+      // คืนค่าคำตอบที่บันทึกไว้กลับเข้าชุดข้อสอบ
+      const saved = new Map((paper.answers || []).map((a) => [a.question_id, a]));
+      for (const q of paper.questions) {
+        const hit = saved.get(q.question_id);
+        if (hit) {
+          q.answer = {
+            choice_id: typeof hit.value === 'number' ? hit.value : null,
+            answer_text: typeof hit.value === 'string' ? hit.value : null,
+            marked: !!hit.marked,
+          };
+        }
+      }
+      return runExam(root, paper);
+    }
+  }
+
   let info;
   try {
     info = await api.get(`/exams/${examId}`);
   } catch (err) {
+    if (err.status === 0) {
+      mount(root, errorScreen(
+        'ไม่สามารถเชื่อมต่อเซิร์ฟเวอร์ได้ กรุณาตรวจสอบอินเทอร์เน็ตแล้วลองใหม่ ' +
+        '(หากเคยเริ่มทำข้อสอบไว้แล้ว ระบบจะพาเข้าทำต่อให้อัตโนมัติ)'
+      ));
+      return null;
+    }
     mount(root, errorScreen(err.message));
     return null;
   }
@@ -127,6 +157,11 @@ async function runExam(root, session) {
 
   let current = 0;
   let remaining = attempt.seconds_remaining ?? 0;
+  // ข้อสอบที่กู้คืนจากเครื่อง ต้องหักเวลาที่ผ่านไปตั้งแต่บันทึกครั้งล่าสุด
+  if (session.saved_at) {
+    const elapsed = Math.floor((Date.now() - new Date(session.saved_at).getTime()) / 1000);
+    remaining = Math.max(0, remaining - Math.max(0, elapsed));
+  }
   let finished = false;
   let locked = attempt.locked;
   const answers = new Map();
@@ -156,6 +191,7 @@ async function runExam(root, session) {
         el('div', { class: 'text-xs text-muted',
           text: `${exam.subject_name} · ชุด ${attempt.set_code || '-'} · ${state.user.full_name}` })),
       el('div', { class: 'spacer', style: { flex: 1 } }),
+      connectionBadge({ compact: false }),
       riskNode,
       exam.allow_calculator
         ? el('button', { class: 'btn secondary sm', onClick: openCalculator }, '🧮 เครื่องคิดเลข')
@@ -189,7 +225,33 @@ async function runExam(root, session) {
   const guard = new AntiCheat({
     attemptId: attempt.id,
     security,
-    report: (item) => api.post(`/attempts/${attempt.id}/violation`, item),
+    report: async (item) => {
+      // แนบเวลาที่เกิดเหตุจริง เพื่อให้ไทม์ไลน์ของผู้คุมสอบถูกต้องแม้ส่งย้อนหลัง
+      const payload = { ...item, occurred_at: new Date().toISOString() };
+      if (!offline.isOnline()) {
+        await offline.enqueue({
+          method: 'POST',
+          path: `/attempts/${attempt.id}/violation`,
+          body: payload,
+          kind: 'violation',
+        });
+        return { ignored: false, queued: true, warning: null, action: 'none', risk_score: riskScore };
+      }
+      try {
+        return await api.post(`/attempts/${attempt.id}/violation`, payload);
+      } catch (err) {
+        if (err.status === 0) {
+          await offline.enqueue({
+            method: 'POST',
+            path: `/attempts/${attempt.id}/violation`,
+            body: payload,
+            kind: 'violation',
+          });
+          return { ignored: false, queued: true, warning: null, action: 'none', risk_score: riskScore };
+        }
+        throw err;
+      }
+    },
     onViolation: (result) => {
       riskScore = result.risk_score;
       updateRisk();
@@ -402,19 +464,45 @@ async function runExam(root, session) {
     renderNav();
   }
 
+  /** เก็บคำตอบไว้ในเครื่องเพื่อส่งเมื่อกลับมาออนไลน์ */
+  async function queueAnswer(body, questionId) {
+    const stored = await offline.enqueue({
+      method: 'POST',
+      path: `/attempts/${attempt.id}/answer`,
+      body,
+      dedupe: `answer:${attempt.id}:${questionId}`,
+      kind: 'answer',
+    });
+    if (!stored) toast('อุปกรณ์นี้เก็บข้อมูลออฟไลน์ไม่ได้ กรุณาอย่าปิดหน้าข้อสอบ', 'error');
+    // เก็บสำเนาข้อสอบและคำตอบล่าสุดไว้ เผื่อหน้าเว็บถูกรีเฟรชขณะออฟไลน์
+    persistPaper();
+  }
+
   async function saveAnswer(q, value) {
     if (finished) return;
     const timeSpent = Math.round((Date.now() - questionStartAt) / 1000);
+    const body = {
+      question_id: q.question_id,
+      choice_id: typeof value === 'number' ? value : null,
+      answer_text: typeof value === 'string' ? value : null,
+      marked: marked.has(q.question_id),
+      time_spent_sec: Math.min(timeSpent, 3600),
+    };
+
+    // ออฟไลน์อยู่แล้ว — เก็บไว้ในเครื่องทันที ไม่ต้องรอให้คำขอหมดเวลา
+    if (!offline.isOnline()) {
+      await queueAnswer(body, q.question_id);
+      return;
+    }
+
     try {
-      await api.post(`/attempts/${attempt.id}/answer`, {
-        question_id: q.question_id,
-        choice_id: typeof value === 'number' ? value : null,
-        answer_text: typeof value === 'string' ? value : null,
-        marked: marked.has(q.question_id),
-        time_spent_sec: Math.min(timeSpent, 3600),
-      });
+      await api.post(`/attempts/${attempt.id}/answer`, body);
+      persistPaper();
     } catch (err) {
-      if (err.status === 410) {
+      if (err.status === 0) {
+        // เน็ตหลุดระหว่างส่ง — เก็บไว้ในเครื่องแทน
+        await queueAnswer(body, q.question_id);
+      } else if (err.status === 410) {
         finished = true;
         guard.stop();
         showFinished('หมดเวลาสอบ ระบบส่งข้อสอบอัตโนมัติแล้ว');
@@ -425,6 +513,20 @@ async function runExam(root, session) {
         toast('บันทึกคำตอบไม่สำเร็จ ระบบจะลองใหม่อัตโนมัติ', 'warning');
       }
     }
+  }
+
+  /** เก็บชุดข้อสอบและคำตอบปัจจุบันไว้ในเครื่อง */
+  function persistPaper() {
+    const answersSnapshot = [...answers.entries()].map(([questionId, value]) => ({
+      question_id: questionId, value, marked: marked.has(questionId),
+    }));
+    offline.savePaper(attempt.id, {
+      attempt: { ...attempt, seconds_remaining: remaining },
+      exam,
+      questions,
+      answers: answersSnapshot,
+      saved_at: new Date().toISOString(),
+    }).catch(() => {});
   }
 
   /* ------------------------------ ส่งข้อสอบ ------------------------------ */
@@ -445,10 +547,39 @@ async function runExam(root, session) {
 
     finished = true;
     guard.stop();
+
+    // ออฟไลน์อยู่ — เก็บคำสั่งส่งข้อสอบไว้ แล้วระบบจะส่งให้เองเมื่อกลับมาออนไลน์
+    if (!offline.isOnline()) {
+      await offline.enqueue({
+        method: 'POST',
+        path: `/attempts/${attempt.id}/submit`,
+        body: { force: true },
+        dedupe: `submit:${attempt.id}`,
+        kind: 'other',
+      });
+      showFinished(
+        'บันทึกการส่งข้อสอบไว้แล้ว',
+        'ขณะนี้อุปกรณ์ออฟไลน์อยู่ ระบบจะส่งข้อสอบให้อัตโนมัติทันทีที่กลับมาเชื่อมต่อได้ ' +
+        'กรุณาอย่าปิดแอปและแจ้งผู้คุมสอบเพื่อรับทราบ'
+      );
+      return;
+    }
+
     try {
       const res = await api.post(`/attempts/${attempt.id}/submit`, { force: true });
+      await offline.clearPaper(attempt.id);
+      localStorage.removeItem(`cwk_attempt_${exam.id}`);
       showFinished(auto ? 'หมดเวลาสอบ ระบบส่งข้อสอบให้อัตโนมัติ' : 'ส่งข้อสอบเรียบร้อยแล้ว', null, res);
     } catch (err) {
+      if (err.status === 0) {
+        await offline.enqueue({
+          method: 'POST', path: `/attempts/${attempt.id}/submit`,
+          body: { force: true }, dedupe: `submit:${attempt.id}`, kind: 'other',
+        });
+        showFinished('บันทึกการส่งข้อสอบไว้แล้ว',
+          'เน็ตหลุดระหว่างส่ง ระบบจะส่งให้อัตโนมัติเมื่อกลับมาออนไลน์');
+        return;
+      }
       showFinished('ส่งข้อสอบแล้ว', err.message);
     }
   }
@@ -550,6 +681,25 @@ async function runExam(root, session) {
 
   renderQuestion();
   renderNav();
+  persistPaper();
+  localStorage.setItem(`cwk_attempt_${exam.id}`, String(attempt.id));
+
+  // แจ้งเตือนชัดเจนเมื่อขาดการเชื่อมต่อระหว่างสอบ
+  let offlineBanner = null;
+  const unsubscribeConnection = offline.subscribe((conn) => {
+    if (finished) return;
+    if (!conn.online && !offlineBanner) {
+      offlineBanner = el('div', { class: 'offline-banner' },
+        '📡 ขณะนี้ออฟไลน์ — คำตอบของคุณถูกบันทึกไว้ในเครื่องแล้ว และจะส่งให้อัตโนมัติเมื่อกลับมาเชื่อมต่อได้ ทำข้อสอบต่อได้ตามปกติ');
+      shell.insertBefore(offlineBanner, shell.firstChild);
+      // เลื่อนแถบเตือนพฤติกรรมเสี่ยงลงมา เพื่อไม่ให้บังแถบแจ้งสถานะออฟไลน์
+      document.body.classList.add('has-offline-banner');
+    } else if (conn.online && offlineBanner) {
+      offlineBanner.remove();
+      offlineBanner = null;
+      document.body.classList.remove('has-offline-banner');
+    }
+  });
 
   if (locked) showLock(attempt.lock_reason);
   toast('เริ่มทำข้อสอบได้ ระบบบันทึกคำตอบอัตโนมัติ', 'success');
@@ -558,6 +708,9 @@ async function runExam(root, session) {
   return () => {
     clearInterval(tick);
     clearInterval(heartbeat);
+    unsubscribeConnection?.();
+    offlineBanner?.remove();
+    document.body.classList.remove('has-offline-banner');
     guard.stop();
     hideLock();
     document.querySelector('.watermark')?.remove();

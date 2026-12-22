@@ -10,6 +10,9 @@ import rateLimit from 'express-rate-limit';
 
 import { config } from './config.js';
 import { initSchema, db } from './db/database.js';
+import { verifyToken } from './middleware/auth.js';
+import * as storage from './storage/index.js';
+import { initCloudSync, syncNow } from './cloud/sync.js';
 import { notFound, errorHandler } from './middleware/error.js';
 import { initRealtime } from './realtime/index.js';
 import { autoSubmitExpired, detectDisconnected } from './services/attemptService.js';
@@ -29,6 +32,7 @@ import announcementRoutes from './routes/announcements.js';
 import notificationRoutes from './routes/notifications.js';
 import settingsRoutes from './routes/settings.js';
 import dashboardRoutes from './routes/dashboard.js';
+import cloudRoutes from './routes/cloud.js';
 
 initSchema();
 
@@ -47,6 +51,8 @@ app.use(helmet({
       mediaSrc: ["'self'", 'blob:'],
       objectSrc: ["'none'"],
       frameAncestors: ["'none'"],
+      workerSrc: ["'self'"],          // อนุญาต service worker ของ PWA
+      manifestSrc: ["'self'"],
     },
   },
   crossOriginEmbedderPolicy: false,
@@ -84,19 +90,55 @@ app.use('/api/announcements', announcementRoutes);
 app.use('/api/notifications', notificationRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/dashboard', dashboardRoutes);
+app.use('/api/cloud', cloudRoutes);
 
 // ไฟล์ที่อัปโหลด (ภาพประกอบข้อสอบ / ภาพจากกล้อง) — เข้าถึงได้เฉพาะผู้มีสิทธิ์
-app.use('/uploads', (req, res, next) => {
+// ไฟล์ที่อัปโหลด (ภาพประกอบข้อสอบ / ภาพจากกล้อง)
+// ต้องยืนยันตัวตนจริงก่อนเสมอ และอ่านผ่านชั้นจัดเก็บไฟล์เพื่อรองรับคลาวด์
+app.get(/^\/uploads\/(.+)/, async (req, res) => {
   const token = req.query.token || req.cookies?.token ||
     (req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : null);
-  if (!token) return res.status(401).send('unauthorized');
+  if (!token) return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบก่อนใช้งาน' });
+
+  const payload = verifyToken(String(token));
+  if (!payload) return res.status(401).json({ error: 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่' });
+
+  const session = db.prepare('SELECT revoked FROM active_sessions WHERE token_id = ?').get(payload.jti);
+  if (!session || session.revoked) {
+    return res.status(401).json({ error: 'เซสชันถูกยกเลิก กรุณาเข้าสู่ระบบใหม่' });
+  }
+
+  const key = decodeURIComponent(req.params[0] || '');
+  // ภาพจากกล้องขณะคุมสอบเป็นข้อมูลอ่อนไหว ให้เฉพาะครูและผู้ดูแลระบบเท่านั้น
+  if (key.startsWith('snapshots/') && payload.role === 'student') {
+    return res.status(403).json({ error: 'ไม่มีสิทธิ์เข้าถึงไฟล์นี้' });
+  }
+
+  try {
+    const buffer = await storage.read(key);
+    res.setHeader('Content-Type', storage.contentTypeOf(key));
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(buffer);
+  } catch (err) {
+    if (err.status === 404 || err.code === 'ENOENT') {
+      return res.status(404).json({ error: 'ไม่พบไฟล์' });
+    }
+    console.error('[uploads] อ่านไฟล์ไม่สำเร็จ:', err.message);
+    res.status(500).json({ error: 'อ่านไฟล์ไม่สำเร็จ' });
+  }
+});
+
+// ไฟล์ของ PWA ต้องไม่ถูกแคชนาน เพื่อให้ผู้ใช้ได้รับเวอร์ชันใหม่ทันทีที่อัปเดตระบบ
+app.get(['/sw.js', '/manifest.webmanifest'], (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+  if (req.path === '/sw.js') res.setHeader('Service-Worker-Allowed', '/');
   next();
-}, express.static(config.uploadDir, { maxAge: '1h' }));
+});
 
 app.use(express.static(config.publicDir, { extensions: ['html'], maxAge: '1h' }));
 
 // เส้นทางฝั่งหน้าเว็บ (SPA) — ส่ง index.html ให้ทุกเส้นทางที่ไม่ใช่ API
-app.get(/^(?!\/api|\/uploads).*/, (req, res, next) => {
+app.get(/^(?!\/api|\/uploads|\/sw\.js|\/manifest\.webmanifest).*/, (req, res, next) => {
   const indexFile = path.join(config.publicDir, 'index.html');
   if (!fs.existsSync(indexFile)) return next();
   res.sendFile(indexFile);
@@ -115,11 +157,16 @@ const backgroundTimer = setInterval(() => {
     autoSubmitExpired();
     detectDisconnected(90);
     publishScheduledResults();
+    // ส่งข้อมูลที่ค้างในคิวขึ้นคลาวด์ (ไม่ขัดจังหวะการสอบหากอินเทอร์เน็ตขัดข้อง)
+    syncNow().catch(() => {});
   } catch (err) {
     console.error('[background] ทำงานผิดพลาด:', err.message);
   }
 }, BACKGROUND_INTERVAL_MS);
 backgroundTimer.unref?.();
+
+// เปิดระบบสำรองข้อมูลขึ้นคลาวด์ (ถ้าตั้งค่าไว้)
+initCloudSync().catch((err) => console.error('[cloud] เริ่มระบบสำรองข้อมูลไม่สำเร็จ:', err.message));
 
 server.listen(config.port, config.host, () => {
   console.log('');

@@ -103,19 +103,38 @@ export function attemptSnapshot(attemptId) {
 /**
  * บันทึกพฤติกรรมเสี่ยงทุจริต และดำเนินการตามเกณฑ์ที่ตั้งไว้
  */
-export function recordViolation(attempt, exam, { type, detail = null, meta = null }) {
+/**
+ * หาเวลาที่เกิดเหตุที่เชื่อถือได้
+ * ฝั่งนักเรียนส่งเวลามาได้ (เช่น เหตุการณ์ที่เกิดตอนออฟไลน์แล้วส่งย้อนหลัง)
+ * แต่ต้องอยู่ในช่วงเวลาสอบจริงเท่านั้น เพื่อกันการปลอมแปลงเวลา
+ */
+function resolveOccurredAt(attempt, reportedAt) {
+  const now = new Date();
+  if (!reportedAt) return toSqlDate(now);
+  const reported = new Date(reportedAt);
+  if (Number.isNaN(reported.getTime())) return toSqlDate(now);
+
+  const started = fromSqlDate(attempt.started_at) || now;
+  if (reported < started) return toSqlDate(started);   // ก่อนเริ่มสอบ เป็นไปไม่ได้
+  if (reported > now) return toSqlDate(now);           // อนาคต เป็นไปไม่ได้
+  return toSqlDate(reported);
+}
+
+export function recordViolation(attempt, exam, { type, detail = null, meta = null, occurredAt = null }) {
   const rule = VIOLATION_RULES[type];
   if (!rule) throw new AppError(`ไม่รู้จักประเภทพฤติกรรม: ${type}`, 400);
 
   // ไม่นับพฤติกรรมของการสอบที่จบไปแล้ว
   if (attempt.status !== 'in_progress') return { ignored: true };
 
+  const when = resolveOccurredAt(attempt, occurredAt);
+
   const result = db.transaction(() => {
     db.prepare(`
-      INSERT INTO violations (attempt_id, exam_id, student_id, type, severity, risk_points, detail, meta)
-      VALUES (?,?,?,?,?,?,?,?)
+      INSERT INTO violations (attempt_id, exam_id, student_id, type, severity, risk_points, detail, meta, occurred_at)
+      VALUES (?,?,?,?,?,?,?,?,?)
     `).run(attempt.id, exam.id, attempt.student_id, type, rule.severity, rule.points,
-           detail || rule.label, meta ? JSON.stringify(meta) : null);
+           detail || rule.label, meta ? JSON.stringify(meta) : null, when);
 
     const isTabSwitch = ['tab_switch', 'window_blur', 'fullscreen_exit'].includes(type);
     db.prepare(`

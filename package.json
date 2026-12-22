@@ -13,9 +13,25 @@
     "seed": "node server/db/seed.js",
     "reset": "node server/db/seed.js --reset",
     "backup": "node scripts/backup.js",
-    "test": "node --test tests/*.test.js"
+    "test": "node --test tests/*.test.js",
+    "setup": "node scripts/setup.js",
+    "setup:cloud": "node scripts/setup-cloud.js",
+    "icons": "node scripts/generate-icons.js",
+    "cloud:sync": "node scripts/cloud-cli.js sync",
+    "cloud:snapshot": "node scripts/cloud-cli.js snapshot",
+    "cloud:restore": "node scripts/cloud-cli.js restore",
+    "cloud:status": "node scripts/cloud-cli.js status",
+    "deploy:gcp": "bash deploy/deploy-gcp.sh",
+    "docker:up": "docker compose up -d --build"
   },
-  "keywords": ["exam", "online-exam", "proctoring", "item-analysis", "thai", "education"],
+  "keywords": [
+    "exam",
+    "online-exam",
+    "proctoring",
+    "item-analysis",
+    "thai",
+    "education"
+  ],
   "license": "MIT",
   "dependencies": {
     "bcryptjs": "^3.0.2",

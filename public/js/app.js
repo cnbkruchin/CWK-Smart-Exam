@@ -2,7 +2,8 @@
  * แกนหลักของส่วนหน้าเว็บ : สถานะผู้ใช้ เส้นทาง เมนู และการเชื่อมต่อเวลาจริง
  */
 import { api, getToken, setToken, setUnauthorizedHandler, deviceId } from './api.js';
-import { el, mount, clear, toast, loading, initials, modal, field, formValues } from './ui.js';
+import { el, mount, clear, toast, loading, initials, modal, field, formValues, table, timeAgo } from './ui.js';
+import * as offline from './offline.js';
 
 export const state = {
   user: null,
@@ -13,6 +14,8 @@ export const state = {
   route: { name: '', params: {} },
   // หน้าทำข้อสอบใช้พื้นที่เต็มจอ ห้ามวาดโครงหน้าหลักทับ มิฉะนั้นข้อสอบจะหายไป
   fullscreenRoute: false,
+  connection: { online: true, pending: 0, checking: false },
+  installPrompt: null,
 };
 
 /* ------------------------------- เส้นทาง ------------------------------- */
@@ -143,6 +146,8 @@ function buildTopbar() {
       onClick: () => document.getElementById('sidebar')?.classList.toggle('open') }, '☰'),
     el('h1', { id: 'page-title', text: '' }),
     el('div', { class: 'spacer' }),
+    connectionBadge(),
+    installButton(),
     bell,
     el('div', { class: 'user-chip', onClick: () => navigate('/profile') },
       el('div', { class: 'avatar', text: initials(state.user.full_name) }),
@@ -153,6 +158,165 @@ function buildTopbar() {
     ),
     el('button', { class: 'btn secondary sm', onClick: logout, title: 'ออกจากระบบ' }, 'ออกจากระบบ')
   );
+}
+
+/* ------------------------------ ติดตั้งเป็นแอป ------------------------------ */
+
+/** ปุ่มติดตั้งแอป จะแสดงเฉพาะเมื่อเบราว์เซอร์รองรับและยังไม่ได้ติดตั้ง */
+function installButton() {
+  if (!state.installPrompt) return null;
+  return el('button', {
+    class: 'btn secondary sm', title: 'ติดตั้งเป็นแอปบนอุปกรณ์',
+    onClick: async () => {
+      const prompt = state.installPrompt;
+      if (!prompt) return;
+      state.installPrompt = null;
+      prompt.prompt();
+      const choice = await prompt.userChoice.catch(() => null);
+      if (choice?.outcome === 'accepted') {
+        toast('ติดตั้งแอปเรียบร้อย เปิดใช้งานได้จากหน้าจอหลักของอุปกรณ์', 'success');
+      }
+      renderShell();
+    },
+  }, '⬇️ ติดตั้งแอป');
+}
+
+/** ลงทะเบียน service worker และเฝ้าดูการอัปเดตเวอร์ชัน */
+async function registerServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  try {
+    const registration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+
+    registration.addEventListener('updatefound', () => {
+      const worker = registration.installing;
+      if (!worker) return;
+      worker.addEventListener('statechange', () => {
+        // มีเวอร์ชันใหม่พร้อมใช้งาน และเคยติดตั้งไว้แล้ว
+        if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+          toast('มีระบบเวอร์ชันใหม่ กดเพื่อโหลดใหม่', 'info', 'อัปเดตระบบ', 12000)
+            .addEventListener('click', () => {
+              worker.postMessage('skip-waiting');
+              location.reload();
+            });
+        }
+      });
+    });
+  } catch (err) {
+    console.warn('[pwa] ลงทะเบียน service worker ไม่สำเร็จ:', err.message);
+  }
+}
+
+/* --------------------------- สถานะออนไลน์/ออฟไลน์ --------------------------- */
+
+/** สร้างป้ายแสดงสถานะการเชื่อมต่อ */
+export function connectionBadge({ compact = false } = {}) {
+  const node = el('button', {
+    class: 'conn-badge', id: compact ? null : 'conn-badge',
+    title: 'สถานะการเชื่อมต่อ — กดเพื่อดูรายละเอียด',
+    onClick: openConnectionPanel,
+  });
+  paintConnectionBadge(node, state.connection, compact);
+  return node;
+}
+
+function paintConnectionBadge(node, conn, compact = false) {
+  if (!node) return;
+  const { online, pending, checking } = conn;
+  node.className = `conn-badge ${online ? 'online' : 'offline'}${checking ? ' checking' : ''}`;
+  const label = online
+    ? (pending > 0 ? `กำลังส่งข้อมูล ${pending}` : 'ออนไลน์')
+    : (pending > 0 ? `ออฟไลน์ · ค้าง ${pending}` : 'ออฟไลน์');
+  node.replaceChildren(
+    el('span', { class: 'conn-dot' }),
+    compact ? null : el('span', { class: 'conn-text', text: label })
+  );
+  node.setAttribute('aria-label', label);
+}
+
+/** อัปเดตป้ายสถานะทุกจุดบนหน้าจอโดยไม่วาดหน้าใหม่ */
+function paintAllConnectionBadges() {
+  for (const node of document.querySelectorAll('.conn-badge')) {
+    paintConnectionBadge(node, state.connection, node.id !== 'conn-badge');
+  }
+}
+
+/** หน้าต่างรายละเอียดสถานะการเชื่อมต่อ */
+async function openConnectionPanel() {
+  const { online, pending } = state.connection;
+  const body = el('div', {});
+
+  const render = async () => {
+    const items = await offline.queuedItems().catch(() => []);
+    const kinds = items.reduce((acc, i) => {
+      acc[i.kind] = (acc[i.kind] || 0) + 1;
+      return acc;
+    }, {});
+    const kindLabel = { answer: 'คำตอบข้อสอบ', violation: 'บันทึกพฤติกรรมระหว่างสอบ', other: 'อื่น ๆ' };
+
+    mount(body,
+      el('div', { class: `alert ${online ? 'success' : 'warning'}` },
+        el('span', { class: 'ico', text: online ? '🟢' : '📡' }),
+        el('div', {},
+          el('b', { text: online ? 'เชื่อมต่อเซิร์ฟเวอร์ได้ตามปกติ' : 'ขณะนี้ออฟไลน์' }),
+          el('div', { class: 'text-sm', text: online
+            ? 'ข้อมูลทุกอย่างถูกบันทึกขึ้นเซิร์ฟเวอร์ทันที'
+            : 'ระบบยังใช้งานต่อได้ ข้อมูลจะถูกเก็บไว้ในเครื่องและส่งให้อัตโนมัติเมื่อกลับมาออนไลน์' }))),
+
+      items.length
+        ? el('div', {},
+            el('h4', { text: `ข้อมูลที่รอส่ง ${items.length} รายการ` }),
+            table([
+              { key: 'kind', label: 'ประเภท', render: (i) => kindLabel[i.kind] || i.kind },
+              { key: 'count', label: 'จำนวน', align: 'right',
+                render: (i) => kinds[i.kind] },
+            ], Object.keys(kinds).map((k) => ({ kind: k }))),
+            el('div', { class: 'text-xs text-muted', style: { marginTop: '.4rem' },
+              text: `รายการเก่าสุดเมื่อ ${timeAgo(items[0]?.queued_at)}` }))
+        : el('p', { class: 'text-muted text-c', text: 'ไม่มีข้อมูลค้างส่ง' }),
+
+      state.user?.role === 'admin' ? el('div', { id: 'cloud-box' }, loading('กำลังตรวจสถานะคลาวด์...')) : null
+    );
+
+    if (state.user?.role === 'admin') {
+      try {
+        const cloud = await api.get('/cloud/status');
+        const sync = cloud.database_sync;
+        mount(document.getElementById('cloud-box'),
+          el('h4', { text: '☁️ การสำรองข้อมูลขึ้นคลาวด์' }),
+          table([
+            { key: 'k', label: 'รายการ' },
+            { key: 'v', label: 'สถานะ' },
+          ], [
+            { k: 'สำรองขึ้น Firestore', v: sync.enabled ? (sync.online === false ? 'เปิดอยู่ แต่ติดต่อคลาวด์ไม่ได้' : 'เปิดใช้งาน') : 'ปิดอยู่' },
+            { k: 'โครงการ Google Cloud', v: cloud.credentials.project_id || 'ยังไม่ได้ตั้งค่า' },
+            { k: 'ข้อมูลรอสำรอง', v: `${sync.pending} รายการ` },
+            { k: 'สำรองล่าสุด', v: sync.last_sync_at ? timeAgo(sync.last_sync_at) : 'ยังไม่เคย' },
+            { k: 'ที่เก็บไฟล์', v: `${cloud.storage.label}${cloud.storage.ok ? '' : ' (ติดต่อไม่ได้)'}` },
+          ]));
+      } catch {
+        mount(document.getElementById('cloud-box'),
+          el('p', { class: 'text-muted', text: 'ดึงสถานะคลาวด์ไม่สำเร็จ' }));
+      }
+    }
+  };
+
+  const m = modal({
+    title: '📡 สถานะการเชื่อมต่อ',
+    body,
+    footer: [
+      el('button', { class: 'btn secondary', onClick: () => m.close() }, 'ปิด'),
+      el('button', { class: 'btn', onClick: async (e) => {
+        e.target.disabled = true;
+        e.target.textContent = 'กำลังตรวจสอบ...';
+        await offline.checkConnection();
+        if (offline.isOnline()) await offline.flush();
+        await render();
+        e.target.disabled = false;
+        e.target.textContent = 'ตรวจสอบและส่งข้อมูลที่ค้าง';
+      } }, 'ตรวจสอบและส่งข้อมูลที่ค้าง'),
+    ],
+  });
+  await render();
 }
 
 /** ปรับตัวเลขแจ้งเตือนบนกระดิ่งโดยไม่วาดหน้าใหม่ */
@@ -355,11 +519,48 @@ setUnauthorizedHandler(() => {
 
 window.addEventListener('hashchange', renderRoute);
 
+/** เฝ้าดูสถานะการเชื่อมต่อ และส่งข้อมูลที่ค้างเมื่อกลับมาออนไลน์ */
+function watchConnection() {
+  let wasOnline = true;
+  offline.subscribe(async (conn) => {
+    const previous = state.connection;
+    state.connection = conn;
+    paintAllConnectionBadges();
+
+    if (!conn.online && wasOnline) {
+      wasOnline = false;
+      toast('ขาดการเชื่อมต่อ — ระบบจะเก็บข้อมูลไว้ในเครื่องและส่งให้เมื่อกลับมาออนไลน์',
+        'warning', '📡 ออฟไลน์', 7000);
+    } else if (conn.online && !wasOnline) {
+      wasOnline = true;
+      const result = await offline.flush();
+      if (result.sent > 0) {
+        toast(`ส่งข้อมูลที่ค้างไว้ ${result.sent} รายการเรียบร้อย`, 'success', '🟢 กลับมาออนไลน์');
+      } else {
+        toast('กลับมาเชื่อมต่อได้แล้ว', 'success', '🟢 ออนไลน์');
+      }
+    } else if (conn.pending !== previous.pending) {
+      paintAllConnectionBadges();
+    }
+  });
+}
+
+// รับสัญญาณว่าเบราว์เซอร์ติดตั้งแอปนี้ได้
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  state.installPrompt = e;
+  if (state.user && !state.fullscreenRoute) renderShell();
+});
+window.addEventListener('appinstalled', () => { state.installPrompt = null; });
+
 (async function start() {
   deviceId();
+  registerServiceWorker();
+  offline.initOffline();
+  watchConnection();
   const ok = await loadSession();
   if (!ok && currentPath() !== '/login') navigate('/login', true);
   await renderRoute();
 })();
 
-export { renderShell };
+export { renderShell, offline, paintAllConnectionBadges };

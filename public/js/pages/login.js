@@ -1,6 +1,7 @@
 import { api, setToken, deviceId } from '../api.js';
 import { el, toast, field } from '../ui.js';
-import { loadSession, navigate } from '../app.js';
+import { loadSession, navigate, connectionBadge } from '../app.js';
+import * as offline from '../offline.js';
 
 export function render(root) {
   const messageBox = el('div', {});
@@ -38,14 +39,25 @@ export function render(root) {
       }
       location.reload();
     } catch (err) {
-      messageBox.replaceChildren(el('div', { class: 'alert danger' },
-        el('span', { class: 'ico', text: '⛔' }), el('div', { text: err.message })));
+      const offlineNow = err.status === 0 || !offline.isOnline();
+      messageBox.replaceChildren(el('div', { class: `alert ${offlineNow ? 'warning' : 'danger'}` },
+        el('span', { class: 'ico', text: offlineNow ? '📡' : '⛔' }),
+        el('div', {},
+          el('div', { text: offlineNow
+            ? 'ไม่ได้เชื่อมต่ออินเทอร์เน็ต จึงเข้าสู่ระบบไม่ได้'
+            : err.message }),
+          offlineNow
+            ? el('div', { class: 'text-sm', style: { marginTop: '.3rem' },
+                text: 'หากกำลังทำข้อสอบค้างอยู่ คำตอบยังถูกเก็บไว้ในเครื่องและจะส่งให้เมื่อกลับมาออนไลน์' })
+            : null)));
       submitBtn.disabled = false;
       submitBtn.textContent = 'เข้าสู่ระบบ';
     }
   });
 
   const card = el('div', { class: 'login-card' },
+    el('div', { style: { display: 'flex', justifyContent: 'center', marginBottom: '.6rem' } },
+      connectionBadge()),
     el('div', { class: 'login-logo', text: '📝' }),
     el('h2', { text: 'CWK Smart Exam' }),
     el('p', { class: 'sub', id: 'school-name', text: 'ระบบทดสอบออนไลน์' }),

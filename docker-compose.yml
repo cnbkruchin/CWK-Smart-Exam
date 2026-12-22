@@ -1,0 +1,34 @@
+# =============================================================================
+#  เริ่มใช้งานด้วยคำสั่งเดียว :  docker compose up -d
+# =============================================================================
+services:
+  cwk-smart-exam:
+    build: .
+    image: cwk-smart-exam:latest
+    container_name: cwk-smart-exam
+    restart: unless-stopped
+    ports:
+      - "${PORT:-3000}:3000"
+    environment:
+      NODE_ENV: production
+      TZ: Asia/Bangkok
+      # กุญแจเข้ารหัสเซสชัน — ต้องตั้งเป็นค่าลับของโรงเรียน
+      JWT_SECRET: "${JWT_SECRET:?กรุณาตั้งค่า JWT_SECRET ในไฟล์ .env ก่อนใช้งาน}"
+      SCHOOL_NAME: "${SCHOOL_NAME:-โรงเรียนของเรา}"
+      ADMIN_PASSWORD: "${ADMIN_PASSWORD:-Admin@1234}"
+      # การเก็บข้อมูลบนคลาวด์ (ไม่บังคับ)
+      STORAGE_DRIVER: "${STORAGE_DRIVER:-local}"
+      CLOUD_SYNC: "${CLOUD_SYNC:-off}"
+      FIREBASE_PROJECT_ID: "${FIREBASE_PROJECT_ID:-}"
+      GCS_BUCKET: "${GCS_BUCKET:-}"
+      GOOGLE_DRIVE_FOLDER_ID: "${GOOGLE_DRIVE_FOLDER_ID:-}"
+      GOOGLE_APPLICATION_CREDENTIALS: "${GOOGLE_APPLICATION_CREDENTIALS:-}"
+    volumes:
+      - cwk-data:/app/data
+      - cwk-uploads:/app/uploads
+      # วางไฟล์กุญแจบัญชีบริการไว้ที่ ./secrets หากใช้คลาวด์
+      - ./secrets:/app/secrets:ro
+
+volumes:
+  cwk-data:
+  cwk-uploads:

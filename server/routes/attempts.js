@@ -17,6 +17,7 @@ import {
 } from '../services/attemptService.js';
 import { emitExamEvent } from '../realtime/index.js';
 import { VIOLATION_RULES } from '../config.js';
+import * as storage from '../storage/index.js';
 
 const router = express.Router();
 router.use(authenticate);
@@ -360,6 +361,8 @@ router.post('/:id/violation', requireRole('student'), asyncHandler(async (req, r
     type,
     detail: req.body?.detail ? String(req.body.detail).slice(0, 500) : null,
     meta: req.body?.meta ?? null,
+    // เหตุการณ์ที่เกิดขณะนักเรียนออฟไลน์จะถูกส่งย้อนหลังพร้อมเวลาจริง
+    occurredAt: req.body?.occurred_at || null,
   });
 
   res.json(result);
@@ -378,11 +381,14 @@ router.post('/:id/snapshot', requireRole('student'), asyncHandler(async (req, re
   const buffer = Buffer.from(match[2], 'base64');
   if (buffer.length > 2 * 1024 * 1024) throw new AppError('ไฟล์ภาพใหญ่เกิน 2 MB', 413);
 
-  const dir = path.join(config.uploadDir, 'snapshots', String(attempt.exam_id));
-  fs.mkdirSync(dir, { recursive: true });
-  const filename = `attempt-${attempt.id}-${Date.now()}.${match[1] === 'jpeg' ? 'jpg' : match[1]}`;
-  fs.writeFileSync(path.join(dir, filename), buffer);
-  const relative = path.posix.join('snapshots', String(attempt.exam_id), filename);
+  const extension = match[1] === 'jpeg' ? 'jpg' : match[1];
+  const key = path.posix.join('snapshots', String(attempt.exam_id),
+    `attempt-${attempt.id}-${Date.now()}.${extension}`);
+
+  // บันทึกผ่านชั้นจัดเก็บไฟล์ จึงไปอยู่ในเครื่อง Google Cloud Storage หรือ Google Drive
+  // ตามที่โรงเรียนตั้งค่าไว้ และถ้าคลาวด์ขัดข้องจะเก็บลงเครื่องไว้ก่อนโดยอัตโนมัติ
+  const saved = await storage.save(key, buffer, { contentType: `image/${match[1]}` });
+  const relative = key;
 
   db.prepare('INSERT INTO proctor_snapshots (attempt_id, file_path) VALUES (?,?)')
     .run(attempt.id, relative);
@@ -390,7 +396,7 @@ router.post('/:id/snapshot', requireRole('student'), asyncHandler(async (req, re
   emitExamEvent(attempt.exam_id, 'snapshot:new', {
     attempt_id: attempt.id, file_path: relative, taken_at: new Date().toISOString(),
   });
-  res.json({ saved: true, file_path: relative });
+  res.json({ saved: true, file_path: relative, storage: saved.driver, queued_locally: !!saved.fallback });
 }));
 
 /** ส่งข้อสอบ */

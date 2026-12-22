@@ -11,6 +11,11 @@ uploads/*
 .env
 .env.local
 
+# กุญแจบัญชีบริการของ Google — ห้ามนำขึ้นคลังโค้ดเด็ดขาด
+secrets/
+*service-account*.json
+*-key.json
+
 # ไฟล์ระบบปฏิบัติการและเครื่องมือพัฒนา
 .DS_Store
 Thumbs.db

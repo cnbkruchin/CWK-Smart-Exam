@@ -1,0 +1,46 @@
+{
+  "name": "CWK Smart Exam — ระบบทดสอบออนไลน์",
+  "short_name": "CWK Exam",
+  "description": "ระบบทดสอบออนไลน์สำหรับโรงเรียนมัธยมศึกษา พร้อมระบบป้องกันการทุจริตและวิเคราะห์ข้อสอบ",
+  "lang": "th",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone", "browser"],
+  "orientation": "any",
+  "background_color": "#f1f5f9",
+  "theme_color": "#1d4ed8",
+  "categories": ["education", "productivity"],
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-384.png", "sizes": "384x384", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-maskable-192.png", "sizes": "192x192", "type": "image/png", "purpose": "maskable" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    {
+      "name": "ตารางสอบของฉัน",
+      "short_name": "ตารางสอบ",
+      "description": "ดูข้อสอบที่ต้องเข้าสอบ",
+      "url": "/#/my-exams",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "ผลการสอบ",
+      "short_name": "ผลสอบ",
+      "description": "ดูคะแนนและผลการสอบ",
+      "url": "/#/results",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    },
+    {
+      "name": "กระดานคุมสอบ",
+      "short_name": "คุมสอบ",
+      "description": "เฝ้าระวังการสอบแบบเรียลไทม์",
+      "url": "/#/proctor",
+      "icons": [{ "src": "/icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

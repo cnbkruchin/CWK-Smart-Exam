@@ -539,3 +539,41 @@ svg.chart { display: block; max-width: 100%; height: auto; }
   .card { box-shadow: none; border: 1px solid #ccc; page-break-inside: avoid; }
   body { background: #fff; font-size: 12pt; }
 }
+
+/* ---------------------------------------------------- สถานะการเชื่อมต่อ */
+
+.conn-badge {
+  display: inline-flex; align-items: center; gap: .4rem; padding: .3rem .7rem;
+  border-radius: 99px; border: 1px solid var(--border); background: var(--surface-2);
+  font-family: inherit; font-size: .78rem; font-weight: 600; cursor: pointer;
+  color: var(--text-muted); transition: .15s; white-space: nowrap;
+}
+.conn-badge:hover { border-color: var(--border-strong); }
+.conn-dot {
+  width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; background: var(--text-soft);
+}
+.conn-badge.online  { color: #15803d; border-color: #bbf7d0; background: var(--success-bg); }
+.conn-badge.online .conn-dot { background: var(--success); }
+.conn-badge.offline { color: #b91c1c; border-color: #fecaca; background: var(--danger-bg); }
+.conn-badge.offline .conn-dot { background: var(--danger); animation: connPulse 1.4s infinite; }
+.conn-badge.checking .conn-dot { animation: connPulse .9s infinite; }
+@keyframes connPulse { 50% { opacity: .25; } }
+
+/* ป้ายสถานะบนแถบหัวข้อสอบ ต้องเด่นกว่าปกติ */
+.exam-header .conn-badge { font-size: .8rem; padding: .35rem .8rem; }
+.exam-header .conn-badge.offline {
+  background: var(--danger); color: #fff; border-color: var(--danger);
+}
+.exam-header .conn-badge.offline .conn-dot { background: #fff; }
+
+.offline-banner {
+  background: var(--warning); color: #422006; padding: .5rem 1rem; text-align: center;
+  font-size: .85rem; font-weight: 600; flex-shrink: 0;
+}
+/* เมื่อมีแถบออฟไลน์อยู่ ให้แถบเตือนพฤติกรรมเสี่ยงเลื่อนลงมาไม่ให้ทับกัน */
+body.has-offline-banner .violation-banner { top: 38px; }
+
+@media (max-width: 860px) {
+  .conn-badge .conn-text { display: none; }
+  .conn-badge { padding: .35rem .45rem; }
+}
